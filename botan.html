@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ボタン</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+      background: #f4f4f4;
+    }
+    .game {
+      width: 720px;
+      max-width: 95vw;
+      background: white;
+      border-radius: 20px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.12);
+      padding: 24px;
+      text-align: center;
+    }
+    #instruction { min-height: 72px; font-size: 28px; font-weight: bold; margin: 18px 0; }
+    #timer, #score, #status { font-size: 20px; margin: 10px 0; }
+    #button {
+      width: 220px; height: 220px; border-radius: 50%; border: none;
+      font-size: 34px; cursor: pointer; background: #4a90e2; color: white;
+      user-select: none; transition: transform 0.08s, background 0.2s;
+    }
+    #button:active { transform: scale(0.97); }
+    .row { display:flex; gap:12px; justify-content:center; align-items:center; }
+    .ctrl { padding: 10px 18px; border-radius: 12px; border: none; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="game">
+    <h1>ボタン</h1>
+    <div class="row">
+      <div id="score">スコア: 0</div>
+      <div id="timer">残り: 6.0秒</div>
+      <div id="progress">0/20</div>
+    </div>
+      <div id="timer">残り: 6.0秒</div>
+    </div>
+    <div id="instruction">スタートを押してください</div>
+    <div id="status"></div>
+    <button id="button">ボタン</button>
+    <div style="margin-top:20px;">
+      <button class="ctrl" id="startBtn">スタート</button>
+    </div>
+  </div>
+
+  <script>
+const instructionEl = document.getElementById('instruction');
+const timerEl = document.getElementById('timer');
+const scoreEl = document.getElementById('score');
+const statusEl = document.getElementById('status');
+const btn = document.getElementById('button');
+const startBtn = document.getElementById('startBtn');
+const progressEl = document.getElementById('progress');
+
+let score = 0;
+let totalInstructions = 20;
+let currentInstructionIndex = 0;
+  normalCount = 0;
+  specialCount = 0;
+  progressEl.textContent = '0/20';
+let normalCount = 0;
+let specialCount = 0;
+let roundTime = 6;
+let timeLeft = 6;
+let roundActive = false;
+let interval = null;
+let current = null;
+let pressCount = 0;
+let holdStart = null;
+let holdDuration = 0;
+let afterHalf = false;
+let yellowWindow = false;
+let invalidActionThisRound = false;
+let pendingInverts = [];
+let lastNormalType = null;
+let lastInstructionType = null;
+let redTrapQueue = [];
+let redTrapActiveThisRound = false;
+let redTrapInvertThisRound = false;
+
+const invertTypes = ['dont_follow_next','dont_follow_next2','dont_follow_both'];
+const specialTypes = [...invertTypes,'red_forbid_next'];
+
+function rand(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
+function pick(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+function makeNormalInstruction(){
+  const types = ['count','hold','after_half','yellow_press'];
+  const choices = lastNormalType ? types.filter(t => t !== lastNormalType) : types;
+  const type = pick(choices);
+  lastNormalType = type;
+
+  if(type === 'count'){
+    const n = rand(2,5);
+    return {type, target:n, text:`${n}回ボタンを押せ`};
+  }
+  if(type === 'hold'){
+    const sec = rand(2,4);
+    return {type, target:sec, text:`${sec}秒以上ボタンを押せ`};
+  }
+  if(type === 'after_half'){
+    const n = rand(2,4);
+    return {type, target:n, text:`制限時間が半分を過ぎてから${n}回押せ`};
+  }
+  return {type:'yellow_press', target:1, text:'ボタンが黄色のとき押せ'};
+}
+
+function makeInstruction(){
+  const normalRemaining = 13 - normalCount;
+  const specialRemaining = 7 - specialCount;
+
+  if(normalRemaining <= 0) {
+    specialCount++;
+    return makeSpecialInstruction();
+  }
+  if(specialRemaining <= 0) {
+    normalCount++;
+    return makeNormalInstruction();
+  }
+
+  const chooseSpecial = Math.random() < (specialRemaining / (normalRemaining + specialRemaining));
+  if(chooseSpecial){
+    specialCount++;
+    return makeSpecialInstruction();
+  }
+  normalCount++;
+  return makeNormalInstruction();
+}
+
+function makeSpecialInstruction(){
+  const roll = Math.random();
+  if(lastInstructionType === 'dont_follow_both'){
+    if(roll < 0.33) return {type:'dont_follow_next2', text:'次の次の指示に従うな'};
+    if(roll < 0.66 && redTrapQueue.length === 0) return {type:'red_forbid_next', text:'次にボタンが赤い時は決して押すな'};
+    return {type:'dont_follow_next', text:'次の指示に従うな'};
+  }
+  if(roll < 0.25) return {type:'dont_follow_next', text:'次の指示に従うな'};
+  if(roll < 0.5) return {type:'dont_follow_next2', text:'次の次の指示に従うな'};
+  if(roll < 0.75) return {type:'dont_follow_both', text:'次と次の次の指示に従うな'};
+  return {type:'red_forbid_next', text:'次にボタンが赤い時は決して押すな'};
+}
+
+function startRound(){
+  if(currentInstructionIndex >= totalInstructions){
+    instructionEl.textContent = 'ゲーム終了';
+    timerEl.textContent = '残り: 0.0秒';
+    statusEl.textContent = `最終スコア: ${score}`;
+    progressEl.textContent = '20/20';
+    roundActive = false;
+    return;
+  }
+  currentInstructionIndex++;
+  progressEl.textContent = `${currentInstructionIndex}/${totalInstructions}`;
+  clearInterval(interval);
+  roundActive = true;
+  pressCount = 0;
+  holdStart = null;
+  holdDuration = 0;
+  afterHalf = false;
+  yellowWindow = false;
+  invalidActionThisRound = false;
+  redTrapActiveThisRound = false;
+  redTrapInvertThisRound = false;
+  btn.style.background = '#4a90e2';
+
+  current = makeInstruction();
+  lastInstructionType = current.type;
+  roundTime = specialTypes.includes(current.type) ? 5 : 6;
+
+  if(current.type === 'red_forbid_next'){
+    redTrapQueue.push({ remaining: 5, triggerAt: rand(1,5), invert: false });
+  }
+
+  if(!specialTypes.includes(current.type) && redTrapQueue.length > 0){
+    const trap = redTrapQueue[0];
+    if(trap.triggerAt === trap.remaining){
+      redTrapActiveThisRound = true;
+      redTrapInvertThisRound = trap.invert;
+      btn.style.background = '#e74c3c';
+      redTrapQueue.shift();
+    } else {
+      trap.remaining--;
+    }
+  }
+
+  timeLeft = roundTime;
+  instructionEl.textContent = current.text;
+  timerEl.textContent = `残り: ${timeLeft.toFixed(1)}秒`;
+  statusEl.textContent = '';
+
+  if(current.type === 'yellow_press' && !redTrapActiveThisRound){
+    const ms = rand(1500, 4500);
+    setTimeout(() => {
+      if(!roundActive || current.type !== 'yellow_press' || redTrapActiveThisRound) return;
+      yellowWindow = true;
+      btn.style.background = '#f1c40f';
+      setTimeout(() => {
+        if(roundActive && current.type === 'yellow_press' && !redTrapActiveThisRound){
+          yellowWindow = false;
+          btn.style.background = '#4a90e2';
+        }
+      }, 1000);
+    }, ms);
+  }
+
+  interval = setInterval(() => {
+    timeLeft -= 0.1;
+    timerEl.textContent = `残り: ${Math.max(0,timeLeft).toFixed(1)}秒`;
+    if(timeLeft <= roundTime / 2) afterHalf = true;
+    if(timeLeft <= 0) endRound();
+  }, 100);
+}
+
+function validateSuccess(){
+  let skipCurrentSpecialEffect = false;
+  let normalSuccess = false;
+  switch(current.type){
+    case 'count':
+      normalSuccess = pressCount === current.target;
+      break;
+    case 'hold':
+      normalSuccess = holdDuration >= current.target;
+      break;
+    case 'after_half':
+      normalSuccess = !invalidActionThisRound && pressCount === current.target;
+      break;
+    case 'yellow_press':
+      normalSuccess = !invalidActionThisRound && pressCount >= 1;
+      break;
+    default:
+      normalSuccess = true;
+  }
+
+  let success = redTrapActiveThisRound
+    ? (redTrapInvertThisRound ? !normalSuccess : pressCount === 0)
+    : normalSuccess;
+
+  pendingInverts = pendingInverts.map(v => v - 1);
+  const hits = pendingInverts.filter(v => v === 0).length;
+  pendingInverts = pendingInverts.filter(v => v > 0);
+
+  if(hits > 0){
+    if(invertTypes.includes(current.type)){
+      // 従うな系自身が反転対象なら「この特殊指示の効果を発動しない」
+      // ＝ 次の普通指示は前から来ている反転だけを受ける
+      if(hits % 2 === 1){
+        skipCurrentSpecialEffect = true;
+      }
+    } else if(current.type === 'red_forbid_next' && redTrapQueue.length > 0 && hits % 2 === 1){
+      redTrapQueue[redTrapQueue.length - 1].invert = !redTrapQueue[redTrapQueue.length - 1].invert;
+    } else if(hits % 2 === 1){
+      success = !normalSuccess;
+    }
+  }
+
+  if(!skipCurrentSpecialEffect){
+    if(current.type === 'dont_follow_next') pendingInverts.push(1);
+    if(current.type === 'dont_follow_next2') pendingInverts.push(2);
+    if(current.type === 'dont_follow_both') { pendingInverts.push(1); pendingInverts.push(2); }
+  }
+
+  return success;
+}
+
+function endRound(){
+  roundActive = false;
+  clearInterval(interval);
+
+  if(specialTypes.includes(current.type)){
+    validateSuccess();
+    setTimeout(startRound, 200);
+    return;
+  }
+
+  const ok = validateSuccess();
+  if(ok){
+    score += 7;
+    statusEl.textContent = 'クリア！ +5点';
+  } else {
+    statusEl.textContent = '失敗！ -5点';
+    score -= 5;
+  }
+  scoreEl.textContent = `スコア: ${score}`;
+  setTimeout(startRound, 1200);
+}
+
+btn.addEventListener('mousedown', () => {
+  if(!roundActive) return;
+  if(current.type === 'after_half' && !afterHalf && !redTrapActiveThisRound){
+    invalidActionThisRound = true;
+  }
+  holdStart = performance.now();
+});
+
+btn.addEventListener('mouseup', () => {
+  if(!roundActive || holdStart == null) return;
+  holdDuration = Math.max(holdDuration, (performance.now() - holdStart) / 1000);
+  holdStart = null;
+});
+
+btn.addEventListener('click', () => {
+  if(!roundActive) return;
+  pressCount++;
+  if(!redTrapActiveThisRound && current.type === 'yellow_press' && !yellowWindow){
+    invalidActionThisRound = true;
+  }
+});
+
+startBtn.addEventListener('click', () => {
+  score = 0;
+  currentInstructionIndex = 0;
+  totalInstructions = 20;
+  normalCount = 0;
+  specialCount = 0;
+  pendingInverts = [];
+  lastNormalType = null;
+  lastInstructionType = null;
+  redTrapQueue = [];
+  scoreEl.textContent = 'スコア: 0';
+  progressEl.textContent = '0/20';
+  statusEl.textContent = '';
+  startRound();
+});
+</script>
+</body>
+</html>
